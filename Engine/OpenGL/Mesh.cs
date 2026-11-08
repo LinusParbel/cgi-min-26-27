@@ -15,6 +15,7 @@ public sealed class Mesh : IDisposable
 
     internal int VertexArray => _vertexArray;
     public int IndexCount { get; }
+    public Bounds3 LocalBounds { get; private set; }
 
     // Radius of a sphere around the local origin that contains the whole mesh (see MeshData).
     public float BoundingRadius { get; }
@@ -24,6 +25,7 @@ public sealed class Mesh : IDisposable
         ArgumentNullException.ThrowIfNull(data);
 
         IndexCount = data.Indices.Length;
+        LocalBounds = Bounds3.FromVertices(data.Vertices);
         _vertexCount = data.Vertices.Length;
         BoundingRadius = data.BoundingRadius;
         _vertexArray = GL.GenVertexArray();
@@ -60,6 +62,7 @@ public sealed class Mesh : IDisposable
         ObjectDisposedException.ThrowIf(_vertexBuffer == 0, this);
         ArgumentNullException.ThrowIfNull(vertices);
         if (vertices.Length != _vertexCount) throw new ArgumentException("Dynamic updates must retain vertex count.", nameof(vertices));
+        LocalBounds = Bounds3.FromVertices(vertices);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _vertexBuffer);
         GL.BufferSubData(BufferTarget.ArrayBuffer, IntPtr.Zero, vertices.Length * Marshal.SizeOf<Vertex>(), vertices);
         GL.BindBuffer(BufferTarget.ArrayBuffer, 0);
