@@ -14,6 +14,16 @@ static class VisibilityChecks
         var camera=new Camera(Vector3.Zero,-Vector3.UnitZ){NearPlane=1,FarPlane=10,FieldOfViewDegrees=90};
         var matrix=camera.ViewMatrix*camera.GetProjectionMatrix(1);
         var view=new ViewFrustum(matrix);
+        // Shared engine culling must retain the runner's conservative clip-boundary tolerance.
+        var engineView=new Frustum(Matrix4.Identity);
+        foreach(var axis in new[]{Vector3.UnitX,Vector3.UnitY,Vector3.UnitZ})
+        foreach(float sign in new[]{-1f,1f})
+        {
+            var edge=axis*sign*1.00005f;
+            Check(engineView.BoxInFrustum(edge,edge),"Shared frustum lost boundary tolerance.");
+            var outside=axis*sign*1.001f;
+            Check(!engineView.BoxInFrustum(outside,outside),"Shared frustum tolerance is too large.");
+        }
         Bounds3 Box(Vector3 center,float half=.1f)=>new(center-new Vector3(half),center+new Vector3(half));
         Check(view.Intersects(Box(new(0,0,-3))),"Visible object rejected.");
         foreach(var point in new[]{new Vector3(-5,0,-3),new(5,0,-3),new(0,-5,-3),new(0,5,-3),new(0,0,-.5f),new(0,0,-11),new(0,0,3)})
