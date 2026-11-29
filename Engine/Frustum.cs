@@ -126,7 +126,11 @@ public sealed class Frustum
                 normal.X >= 0 ? max.X : min.X,
                 normal.Y >= 0 ? max.Y : min.Y,
                 normal.Z >= 0 ? max.Z : min.Z);
-            if (SignedDistanceToPoint(i, corner) < 0)
+            // Preserve boxes close to a clip boundary despite floating-point rounding.
+            // The L1 normal factor matches the tolerance of the runner's former
+            // unnormalized plane test, including diagonal planes.
+            float tolerance = 1e-4f * (MathF.Abs(normal.X) + MathF.Abs(normal.Y) + MathF.Abs(normal.Z));
+            if (SignedDistanceToPoint(i, corner) < -tolerance)
                 return false;
         }
         return true;
