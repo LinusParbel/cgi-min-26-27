@@ -6,11 +6,18 @@ namespace Engine.Materials;
 // It owns no OpenGL resources: the renderer manages the compiled shader, and textures are
 // only referenced; whoever created them has to dispose of them.
 //
-// Every material shader must use uModel, uView and uProjection.
-// The renderer only sets uCameraPosition and uLightPosition if the shader uses them.
+// The renderer sets uModel, uView, uProjection, uCameraPosition and the light uniforms
+// (uLightDirection, uLightAmbientColor, uLightDiffuseColor, uLightSpecularColor) if the shader uses them.
 public abstract class Material
 {
     protected internal abstract ShaderSource ShaderSource { get; }
+
+    // Opaque by default. With AlphaBlend or Additive the renderer enables blending for this material
+    // and does not write the depth. With deferred rendering, transparent objects are drawn after the
+    // light pass with a forward material (not with a GBufferMaterial).
+    public BlendMode BlendMode { get; set; } = BlendMode.Opaque;
+
+    public bool IsTransparent => BlendMode != BlendMode.Opaque;
 
     // Called while the shader is already active.
     protected internal abstract void ApplyUniforms(ShaderProgram shader);

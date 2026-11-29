@@ -60,6 +60,9 @@ public sealed class ShaderProgram : IDisposable
         GL.UniformMatrix4(GetUniformLocation(name), true, ref value);
     }
 
+    public void SetVector2(string name, Vector2 value) =>
+        GL.Uniform2(GetUniformLocation(name), value.X, value.Y);
+
     public void SetVector3(string name, Vector3 value) =>
         GL.Uniform3(GetUniformLocation(name), value.X, value.Y, value.Z);
 
@@ -74,6 +77,17 @@ public sealed class ShaderProgram : IDisposable
 
         GL.ActiveTexture(TextureUnit.Texture0 + unit);
         GL.BindTexture(TextureTarget.Texture2D, texture.Handle);
+        GL.Uniform1(GetUniformLocation(name), unit);
+    }
+
+    // Same for a cube map (samplerCube in GLSL).
+    public void SetCubeTexture(string name, CubeTexture texture, int unit)
+    {
+        ArgumentNullException.ThrowIfNull(texture);
+        ArgumentOutOfRangeException.ThrowIfNegative(unit);
+
+        GL.ActiveTexture(TextureUnit.Texture0 + unit);
+        GL.BindTexture(TextureTarget.TextureCubeMap, texture.Handle);
         GL.Uniform1(GetUniformLocation(name), unit);
     }
 

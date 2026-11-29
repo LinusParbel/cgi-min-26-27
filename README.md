@@ -1,8 +1,11 @@
 # CGI-MIN 26/27
 
-A small starting point for computer graphics with C# and OpenTK: a rotating
-model with reflection mapping. The engine also contains materials for plain
-texturing, wave distortion and Phong lighting (ambient, diffuse and specular).
+A small starting point for computer graphics with C# and OpenTK: deferred
+rendering with physically based lighting (PBR, Cook-Torrance BRDF), HDR and tone
+mapping, a scene graph with an octree for frustum culling and a mouse camera. The
+example shows spheres with different roughness and metalness. The engine also
+contains forward materials for plain texturing, wave distortion, reflection
+mapping, Blinn-Phong lighting, normal mapping, cube mapping and transparency.
 
 ## Structure
 
@@ -10,21 +13,62 @@ texturing, wave distortion and Phong lighting (ambient, diffuse and specular).
   and drawing, similar to Unity (see below).
 - `Engine/Camera.cs` describes a view by position, target and projection.
   Multiple camera instances can exist independently of each other.
+  `Engine/MouseCamera.cs` steers a camera with mouse and keyboard (right mouse
+  button + mouse = look around, WASD = move, Q/E = down/up, Shift = faster),
+  `Engine/FlyCamera.cs` with the keyboard only (arrow keys, W/S).
+- `Engine/Frustum.cs` contains the six clipping planes of a camera's view frustum
+  (Hessian normal form), the sphere-in-frustum test for frustum culling and the
+  box-in-frustum test for the octree; `renderer.GetFrustum(camera)` creates it with
+  the current aspect ratio.
+- `Engine/Scenes/` contains the scene graph: `SceneNode` (name, optional mesh and
+  material, position, rotation, scale relative to the parent, children, world
+  matrix), `Scene` (root node, `Update()` calculates all world matrices,
+  `CollectVisible` fills a `RenderList`, `BuildOctree` sorts the static nodes into an
+  octree), `RenderList` (visible opaque nodes and transparent nodes sorted from back
+  to front) and `Octree<T>` (spatial index: elements are sorted by their bounding
+  sphere into areas; the query skips every area outside the frustum).
 - `Engine/Materials/` contains the abstract base class `Material` and one
   subfolder per material type with its class and GLSL files: `UnlitTexture/`
   (texture without lighting), `WaveDistortion/` (texture without lighting,
   vertices displaced by a sine wave; the phase `Wobble` is increased in `Update`),
   `ReflectionMapping/` (texture coordinates calculated from the normal in view
-  space, so an environment texture appears reflected on the surface) and `Phong/`
-  (single color with lighting). The shaders are embedded into
-  `Engine.dll` as `EmbeddedResource`.
+  space, so an environment texture appears reflected on the surface) and
+  `AmbientDiffuseSpecular/` (texture lit by a directional light: ambient, diffuse
+  and specular with the halfway vector, Blinn-Phong), `NormalMapping/` (like
+  AmbientDiffuseSpecular, but the normal of every pixel comes from a normal map in
+  tangent space), `CubeReflection/` (mirror: the reflected view direction picks
+  the color from a cube map), `NormalMappingCubeSpecular/` (normal mapping with
+  the cube map reflection as specular part) and `LitTexture/` (texture with Phong
+  lighting using the reflection vector, contributed by a student),
+  `TransparentTexture/` (texture with an alpha value, without lighting) and
+  `TransparentLitTexture/` (texture with an alpha value, lit by the directional
+  light). Every material has a `BlendMode` (`Opaque`, `AlphaBlend`, `Additive`); for
+  transparent materials the renderer enables blending and disables depth writes.
+  The shaders are embedded into `Engine.dll` as `EmbeddedResource`.
+- `Engine/Deferred/` contains deferred rendering with physically based lighting:
+  `GBuffer` (framebuffer with four textures: color, world position, normal,
+  metalness + roughness, and a depth buffer), `LightBuffer` (16-bit float texture
+  in which the light passes add up the light, HDR) and `DeferredRendering`
+  (geometry pass into the G-buffer; light pass into the light buffer: the
+  directional light on a fullscreen quad, every point light on a sphere as light
+  volume with additive blending, both with the Cook-Torrance BRDF;
+  `ToneMapToScreen()` with Reinhard tone mapping and gamma correction;
+  `BeginTransparentPass()` copies the depth buffer to the screen for transparent
+  objects drawn afterwards). The matching materials are in
+  `Engine/Materials/Deferred/`: `GBufferMaterial` (color texture, normal map,
+  `Roughness` and `Metalness` for the geometry pass) and the internal light pass
+  and tone mapping materials.
 - `Engine/Geometry/` contains geometry in main memory, without OpenGL: `Vertex`
-  (position, normal, texture coordinate), `MeshData` (vertices and triangle
-  indices) and `Primitives` (e.g. `CreateCube()`). `Loaders/ObjLoader` reads the
+  (position, normal, texture coordinate, tangent, bitangent), `MeshData` (vertices
+  and triangle indices; it calculates the tangents and bitangents from positions
+  and UVs and averages them at shared vertices, plus a bounding radius for
+  frustum culling) and `Primitives` (`CreateCube()`, `CreateFullscreenQuad()`, `CreateSphere()`). `Loaders/ObjLoader` reads the
   geometry from Wavefront .obj files (`v`, `vt`, `vn`, `f`, including polygons and
   faces without UVs or normals) and also returns `MeshData`; `.mtl` files are ignored.
 - `Engine/OpenGL/` contains `Mesh` (vertex and index buffer on the GPU),
-  `Texture` (image as RGBA texture, loaded with StbImageSharp), `ShaderSource`
+  `Texture` (image as RGBA texture, loaded with StbImageSharp, or a single color
+  with `Texture.FromColor`), `CubeTexture`
+  (cube map from six images), `ShaderSource`
   (where a shader comes from), `ShaderProgram` (GLSL compilation and uniforms) and
   `OpenGlRenderer` (OpenGL state, shader management and draw call).
 - `Example/` is the executable OpenTK application and references `Engine`.
@@ -32,19 +76,57 @@ texturing, wave distortion and Phong lighting (ambient, diffuse and specular).
   during the build.
 - `CgiMin.sln` loads both projects together.
 
-The example loads the duck from `Assets/duck_smooth.obj` with `ObjLoader` and
-draws it with the `ReflectionMappingMaterial` and `Assets/environment.png`. The
-other textures, materials and meshes (cube, star, flat-shaded duck) are commented
-out in `Initialize` and can be switched quickly. The mesh is drawn with
-`renderer.Draw(mesh, material, modelMatrix, camera)`. The animation only changes
-the model matrix; the camera is not a global static class. Materials and cameras
-do not draw themselves. A scene model will follow in a later step.
+The example shows physically based rendering: three rows of spheres in front of a
+wall, the roughness grows from left (0) to right (1); top = gold (metal), middle =
+red plastic, bottom = marble with a normal map. Every sphere is a node of the scene
+graph with its own `GBufferMaterial`. The scene is lit by a directional light and
+four colored point lights. In `Update` the world matrices are calculated and the
+visible nodes are collected in a render list; `Render` only draws them:
+
+```csharp
+_scene.Update();                                   // in Update: world matrices
+_scene.CollectVisible(frustum, camera.Position, _renderList);
+
+_deferred.BeginGeometryPass();                     // in Render: 1. geometry pass
+foreach (SceneNode node in _renderList.Opaque)
+    _renderer.Draw(node, camera);
+_deferred.DrawDirectionalLight(camera);            // 2. light pass into the light buffer (HDR)
+foreach (PointLight light in _visibleLights)
+    _deferred.DrawPointLight(light, camera);
+_deferred.ToneMapToScreen();                       // 3. tone mapping + gamma onto the screen
+_deferred.BeginTransparentPass();                  // 4. transparent objects, back to front
+foreach (SceneNode node in _renderList.Transparent)
+    _renderer.Draw(node, camera);
+```
+
+With PBR the light colors are the "radiance": values greater than 1 are allowed, the
+tone mapping brings the result into the range of the screen. Textures are stored in
+sRGB; the light pass converts the albedo into linear values, and the gamma correction
+converts the result back. Smooth metals look almost black, because there is no
+environment they could reflect (image based lighting is not part of the engine yet).
+
+Keys: right mouse button + mouse = look around, WASD = move, Q/E = down/up,
+Shift = faster, 1 = final image, 2/3/4/5 = color, normal, position and material
+texture of the G-buffer, T = tone mapping on/off, G = gamma correction on/off,
+Page up/down = exposure, Escape = quit. The scene graph and octree example of
+lecture 8 is still available in the tag `lecture-08`, the example of lecture 7 in
+the tag `lecture-07`, the forward rendering example in the tag `lecture-06`.
+A single mesh can still be drawn with
+`renderer.Draw(mesh, material, modelMatrix, camera)`; the camera is not a global
+static class, and materials and cameras do not draw themselves.
 
 A material only holds surface values and refers to its `ShaderSource`. It only
 references textures; whoever created a texture has to dispose of it. The renderer
 compiles each material shader once on the first `Draw` and releases it in
-`Dispose`. Every material shader must use `uModel`, `uView` and `uProjection`;
-`uCameraPosition` and `uLightPosition` are optional.
+`Dispose`. The renderer sets `uModel`, `uView`, `uProjection`, `uCameraPosition`
+and the light uniforms only if the shader uses them (a fullscreen quad needs no
+matrices).
+
+The light of the scene is a `DirectionalLight` (`Engine/Lighting/`): a direction
+towards the light and an ambient, diffuse and specular color. It is set on the
+renderer (`renderer.DirectionalLight = …`), and the renderer passes it as
+`uLightDirection`, `uLightAmbientColor`, `uLightDiffuseColor` and
+`uLightSpecularColor` to every shader that uses these uniforms.
 
 ## Frame sequence
 

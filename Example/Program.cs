@@ -1,15 +1,15 @@
 using Engine;
+using Engine.Deferred;
 using Engine.Geometry;
 using Engine.Geometry.Loaders;
-using Engine.Materials;
-using Engine.Materials.ReflectionMapping;
-using Engine.Materials.UnlitTexture;
-using Engine.Materials.WaveDistortion;
+using Engine.Lighting;
+using Engine.Materials.Deferred;
 using Engine.OpenGL;
-using Example.Materials.NormalColor;
+using Engine.Scenes;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Common;
 using OpenTK.Windowing.Desktop;
+using OpenTK.Windowing.GraphicsLibraryFramework;
 
 namespace Example;
 
@@ -19,73 +19,219 @@ internal static class Program
     {
         var windowSettings = new NativeWindowSettings
         {
-            ClientSize = new Vector2i(960, 720),
-            Title = "OpenTK — textured model",
+            ClientSize = new Vector2i(1280, 720),
+            Title = "OpenTK — physically based rendering",
             APIVersion = new Version(3, 3),
             Profile = ContextProfile.Core
         };
 
-        using var window = new CubeWindow(GameWindowSettings.Default, windowSettings);
+        using var window = new ExampleWindow(GameWindowSettings.Default, windowSettings);
         window.Run();
     }
 }
 
-internal sealed class CubeWindow : Application
+// Physically based rendering (PBR) with deferred rendering:
+//  - three rows of spheres in front of a wall, the roughness grows from left (0) to right (1):
+//    top = gold (metal), middle = red plastic (non-metal), bottom = blue marble with a normal map (non-metal),
+//  - one directional light and four colored point lights that circle in front of the spheres.
+// Keys: right mouse button + mouse = look around, WASD = move, Q/E = down/up, Shift = faster,
+// 1 = final image, 2/3/4/5 = color/normal/position/material G-buffer, T = tone mapping on/off,
+// G = gamma correction on/off, Page up/down = exposure, Escape = quit.
+internal sealed class ExampleWindow : Application
 {
-    private OpenGlRenderer? _renderer;
-    private Camera? _camera;
-    private Mesh? _mesh;
-    private Texture? _texture;
-    private Material? _material;
-    private float _elapsedTime;
-    private Matrix4 _model = Matrix4.Identity;
+    private const int Columns = 7;
 
-    public CubeWindow(GameWindowSettings gameSettings, NativeWindowSettings windowSettings)
+    private OpenGlRenderer? _renderer;
+    private DeferredRendering? _deferred;
+    private MouseCamera? _mouseCamera;
+
+    // meshes
+    private Mesh? _wall;
+    private Mesh? _sphere;
+
+    // textures
+    private Texture? _goldTexture;
+    private Texture? _redTexture;
+    private Texture? _flatNormalMap;
+    private Texture? _marbleTexture;
+    private Texture? _checkerTexture;
+    private Texture? _stoneNormalMap;
+    private Texture? _brickNormalMap;
+
+    // the scene graph and the visible nodes of the current frame
+    private readonly Scene _scene = new();
+    private readonly RenderList _renderList = new();
+
+    // point lights (not part of the scene graph)
+    private readonly List<PointLight> _pointLights = new();
+    private readonly List<PointLight> _visibleLights = new();
+
+    // 0 = final image, 1 = color buffer, 2 = normal buffer, 3 = position buffer, 4 = material buffer
+    private int _displayMode;
+    private float _elapsedTime;
+
+    public ExampleWindow(GameWindowSettings gameSettings, NativeWindowSettings windowSettings)
         : base(gameSettings, windowSettings) { }
 
     protected override void Initialize()
     {
         VSync = VSyncMode.On;
         _renderer = new OpenGlRenderer();
-        _camera = new Camera(new Vector3(0, 0, 8), Vector3.Zero);
+        _deferred = new DeferredRendering(_renderer, FramebufferSize.X, FramebufferSize.Y);
+        _mouseCamera = new MouseCamera(new Vector3(0, 0, 7.5f));
+        _mouseCamera.Camera.FieldOfViewDegrees = 60.0f;
 
-        // To switch, comment out the active line and uncomment another one.
-        // _texture = Texture.FromFile(Path.Combine(AppContext.BaseDirectory, "Assets", "wood_box.png"));
-        _texture = Texture.FromFile(Path.Combine(AppContext.BaseDirectory, "Assets", "environment.png"));
+        // with PBR the light color is the "radiance": values greater than 1 are fine (HDR),
+        // the tone mapping brings the result into the range of the screen
+        _renderer.DirectionalLight = new DirectionalLight
+        {
+            Direction = new Vector3(-0.6f, 0.7f, 0.9f),
+            AmbientColor = new Vector3(0.03f, 0.03f, 0.03f),
+            DiffuseColor = new Vector3(2.2f, 2.1f, 2.0f)
+        };
 
-        // _material = new UnlitTextureMaterial(_texture);
-        // _material = new WaveDistortionMaterial(_texture);
-        _material = new ReflectionMappingMaterial(_texture);
-        // _material = new NormalColorMaterial();   // own material in this project, see Materials/NormalColor
+        // meshes
+        _wall = new Mesh(ObjLoader.Load(Asset("thin_wall.obj")));
+        _sphere = new Mesh(Primitives.CreateSphere(1.0f, 32, 64));
 
-        // _mesh = new Mesh(Primitives.CreateCube());
-        // _mesh = new Mesh(ObjLoader.Load(Path.Combine(AppContext.BaseDirectory, "Assets", "star.obj")));
-        // _mesh = new Mesh(ObjLoader.Load(Path.Combine(AppContext.BaseDirectory, "Assets", "duck_flat.obj")));
-        _mesh = new Mesh(ObjLoader.Load(Path.Combine(AppContext.BaseDirectory, "Assets", "duck_smooth.obj")));
+        // textures: plain colors are textures with a single pixel
+        _goldTexture = Texture.FromColor(255, 195, 85);
+        _redTexture = Texture.FromColor(200, 25, 25);
+        _flatNormalMap = Texture.FromColor(128, 128, 255);      // normal (0, 0, 1) in tangent space
+        _marbleTexture = Texture.FromFile(Asset("marble_blue.png"));
+        _checkerTexture = Texture.FromFile(Asset("b_checker.png"));
+        _stoneNormalMap = Texture.FromFile(Asset("stone_normal.png"));
+        _brickNormalMap = Texture.FromFile(Asset("brick_normal.png"));
+
+        // the wall behind the spheres
+        var wallMaterial = new GBufferMaterial(_checkerTexture, _brickNormalMap) { Roughness = 0.8f };
+        _scene.Add(new SceneNode("Wall", _wall, wallMaterial) { Scale = new Vector3(40.0f) });
+
+        // three rows of spheres; every sphere has its own material with a different roughness
+        SceneNode spheres = _scene.Add(new SceneNode("Spheres") { Position = new Vector3(0, 0, 1.5f) });
+        for (int column = 0; column < Columns; column++)
+        {
+            float roughness = column / (Columns - 1.0f);    // 0 ... 1
+            float x = (column - (Columns - 1) / 2.0f) * 1.1f;
+
+            var gold = new GBufferMaterial(_goldTexture, _flatNormalMap) { Metalness = 1.0f, Roughness = roughness };
+            var redPlastic = new GBufferMaterial(_redTexture, _flatNormalMap) { Metalness = 0.0f, Roughness = roughness };
+            var marble = new GBufferMaterial(_marbleTexture, _stoneNormalMap) { Metalness = 0.0f, Roughness = roughness };
+
+            spheres.AddChild(new SceneNode("Gold", _sphere, gold) { Position = new Vector3(x, 1.2f, 0), Scale = new Vector3(0.45f) });
+            spheres.AddChild(new SceneNode("Plastic", _sphere, redPlastic) { Position = new Vector3(x, 0, 0), Scale = new Vector3(0.45f) });
+            spheres.AddChild(new SceneNode("Marble", _sphere, marble) { Position = new Vector3(x, -1.2f, 0), Scale = new Vector3(0.45f) });
+        }
+
+        // four colored point lights
+        Vector3[] lightColors = [new(1.0f, 0.3f, 0.2f), new(0.2f, 1.0f, 0.3f), new(0.3f, 0.4f, 1.0f), new(1.0f, 0.9f, 0.4f)];
+        foreach (Vector3 color in lightColors)
+            _pointLights.Add(new PointLight { DiffuseColor = color * 10.0f, Radius = 5.0f });
     }
 
-    protected override void FramebufferResized(int width, int height) => _renderer!.Resize(width, height);
+    private static string Asset(string fileName) => Path.Combine(AppContext.BaseDirectory, "Assets", fileName);
 
-    // The animation only changes the state; drawing happens exclusively in Render.
+    protected override void FramebufferResized(int width, int height)
+    {
+        _renderer!.Resize(width, height);
+        _deferred!.Resize(width, height);
+    }
+
+    // Animation, scene update and visibility test change the state; Render only draws.
     protected override void Update(float deltaTime)
     {
         _elapsedTime += deltaTime;
-        _model = Matrix4.CreateRotationX(_elapsedTime * 0.43f)
-               * Matrix4.CreateRotationY(_elapsedTime * 0.7f);
-        if (_material is WaveDistortionMaterial wave)
-            wave.Wobble = _elapsedTime * 5;
+
+        if (KeyboardState.IsKeyPressed(Keys.Escape)) Close();
+        if (KeyboardState.IsKeyPressed(Keys.D1)) _displayMode = 0;
+        if (KeyboardState.IsKeyPressed(Keys.D2)) _displayMode = 1;
+        if (KeyboardState.IsKeyPressed(Keys.D3)) _displayMode = 2;
+        if (KeyboardState.IsKeyPressed(Keys.D4)) _displayMode = 3;
+        if (KeyboardState.IsKeyPressed(Keys.D5)) _displayMode = 4;
+        if (KeyboardState.IsKeyPressed(Keys.T)) _deferred!.ToneMapping = !_deferred.ToneMapping;
+        if (KeyboardState.IsKeyPressed(Keys.G)) _deferred!.GammaCorrection = !_deferred.GammaCorrection;
+        if (KeyboardState.IsKeyDown(Keys.PageUp)) _deferred!.Exposure *= 1.0f + deltaTime;
+        if (KeyboardState.IsKeyDown(Keys.PageDown)) _deferred!.Exposure /= 1.0f + deltaTime;
+
+        // right mouse button + mouse = look around, WASD = move, Q/E = down/up, Shift = faster
+        _mouseCamera!.Update(KeyboardState, MouseState, deltaTime);
+        Camera camera = _mouseCamera.Camera;
+
+        // world matrices and visible nodes
+        _scene.Update();
+        Frustum frustum = _renderer!.GetFrustum(camera);
+        _scene.CollectVisible(frustum, camera.Position, _renderList);
+
+        // the point lights circle in front of the spheres
+        _visibleLights.Clear();
+        for (int i = 0; i < _pointLights.Count; i++)
+        {
+            float angle = _elapsedTime * 0.6f + i * MathF.PI / 2;
+            PointLight light = _pointLights[i];
+            light.Position = new Vector3(MathF.Cos(angle) * 4.0f, MathF.Sin(angle * 1.3f) * 1.6f, 2.8f);
+            if (frustum.SphereInFrustum(light.Position, light.Radius))
+                _visibleLights.Add(light);
+        }
+
+        string[] modes = ["final image", "color buffer", "normal buffer", "position buffer", "material buffer"];
+        Title = $"PBR — {modes[_displayMode]} (keys 1-5) — " +
+                $"tone mapping {(_deferred!.ToneMapping ? "on" : "off")} (T), " +
+                $"gamma {(_deferred.GammaCorrection ? "on" : "off")} (G), " +
+                $"exposure {_deferred.Exposure:0.00} (Page up/down)";
     }
 
     protected override void Render()
     {
-        _renderer!.Clear();
-        _renderer.Draw(_mesh!, _material!, _model, _camera!);
+        Camera camera = _mouseCamera!.Camera;
+
+        // 1. geometry pass: all opaque objects into the G-buffer
+        _deferred!.BeginGeometryPass();
+        foreach (SceneNode node in _renderList.Opaque)
+            _renderer!.Draw(node, camera);
+
+        // 2. light pass (into the HDR light buffer), or one of the G-buffer textures as debug view
+        switch (_displayMode)
+        {
+            case 0:
+                _deferred.DrawDirectionalLight(camera);
+                foreach (PointLight light in _visibleLights)
+                    _deferred.DrawPointLight(light, camera);
+
+                // 3. tone mapping and gamma correction onto the screen
+                _deferred.ToneMapToScreen();
+
+                // 4. transparent objects: forward, sorted from back to front (none in this scene)
+                _deferred.BeginTransparentPass();
+                foreach (SceneNode node in _renderList.Transparent)
+                    _renderer!.Draw(node, camera);
+                break;
+            case 1:
+                _deferred.ShowGBufferTexture(_deferred.GBuffer.ColorTexture, camera);
+                break;
+            case 2:
+                _deferred.ShowGBufferTexture(_deferred.GBuffer.NormalTexture, camera);
+                break;
+            case 3:
+                _deferred.ShowGBufferTexture(_deferred.GBuffer.PositionTexture, camera);
+                break;
+            default:
+                _deferred.ShowGBufferTexture(_deferred.GBuffer.MaterialTexture, camera);
+                break;
+        }
     }
 
     protected override void Shutdown()
     {
-        _mesh?.Dispose();
-        _texture?.Dispose();
+        _wall?.Dispose();
+        _sphere?.Dispose();
+        _goldTexture?.Dispose();
+        _redTexture?.Dispose();
+        _flatNormalMap?.Dispose();
+        _marbleTexture?.Dispose();
+        _checkerTexture?.Dispose();
+        _stoneNormalMap?.Dispose();
+        _brickNormalMap?.Dispose();
+        _deferred?.Dispose();
         _renderer?.Dispose();
     }
 }

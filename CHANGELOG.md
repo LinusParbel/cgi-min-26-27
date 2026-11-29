@@ -4,6 +4,112 @@ Each lecture state is tagged in Git. Update your own project with
 `git fetch upstream --tags` and `git merge --no-edit lecture-XX`.
 Changes that can break your own code are marked with **Breaking**.
 
+## lecture-09
+
+- New: physically based rendering (PBR) in the deferred light pass: the directional
+  light and the point lights use the Cook-Torrance BRDF (GGX distribution, Schlick-GGX
+  geometry with Smith's method, Fresnel-Schlick) instead of Blinn-Phong.
+- New: `GBufferMaterial.Roughness` (0 = smooth … 1 = rough) and
+  `GBufferMaterial.Metalness` (0 = non-metal, 1 = metal). `Shininess` still works,
+  but is marked as obsolete and converted into a roughness.
+- New: `GBuffer.MaterialTexture` (metalness in red, roughness in green) and
+  `GBuffer.NormalTexture`; `NormalShininessTexture` is an obsolete name for it.
+- New: `LightBuffer` (HDR, 16-bit float) and `DeferredRendering.ToneMapToScreen()`
+  with Reinhard tone mapping and gamma correction, plus `Exposure`, `ToneMapping`
+  and `GammaCorrection`. `BeginTransparentPass()` calls `ToneMapToScreen()` itself
+  if it was not called before.
+- New: `Texture.FromColor(r, g, b)` – a texture with a single pixel of one color.
+- **Breaking:** the light passes now draw into the light buffer instead of the
+  screen. If you call `DrawDirectionalLight` / `DrawPointLight` without
+  `BeginTransparentPass()` (as in the example of lecture 7), add
+  `_deferred.ToneMapToScreen();` after the lights, otherwise the screen stays empty.
+- **Breaking (look):** the light colors are now used as radiance: the diffuse part is
+  divided by π and point lights get weaker with 1 / distance² (fading out to 0 at the
+  radius). Existing scenes look darker; use brighter light colors (values > 1 are fine).
+  `SpecularColor` of the lights is not used by the deferred light pass any more.
+- Example: replaced by the PBR spheres (gold, red plastic, marble; roughness 0 … 1;
+  keys T, G, Page up/down, 5 = material texture); the scene graph and octree example
+  is still available in the tag `lecture-08`.
+
+## lecture-08
+
+- New: scene graph (`Engine/Scenes/`): `SceneNode` (transformation relative to the
+  parent, children, `WorldMatrix`, `IsStatic`), `Scene` (`Update()`, `CollectVisible`,
+  `BuildOctree`, `UseOctree`), `RenderList` (opaque / transparent, sorted back to front)
+  and `Octree<T>` (spatial index for the visibility test).
+- New: `renderer.Draw(node, camera)` draws a scene node with its world matrix.
+- New: transparency. `Material.BlendMode` (`Opaque`, `AlphaBlend`, `Additive`) and
+  `Material.IsTransparent`; the renderer enables blending and disables depth writes for
+  transparent materials. New materials `TransparentTextureMaterial` and
+  `TransparentLitTextureMaterial` (lit by the directional light).
+- New: `DeferredRendering.BeginTransparentPass()` copies the depth buffer of the
+  G-buffer to the screen; transparent objects are drawn after the light pass.
+  The depth buffer of the `GBuffer` is now `Depth24Stencil8` (needed for the copy).
+- New: `Frustum.BoxInFrustum(min, max)`.
+- New: `MouseCamera` – right mouse button + mouse = look around, WASD = move,
+  Q/E = down/up, Shift = faster. `FlyCamera` is unchanged.
+- Example: replaced by the scene graph scene (1000 static objects in an octree,
+  transparent pyramids, a carousel with planets and moons, 800 point lights, key O
+  switches the octree on/off); the example of lecture 7 is still available in the tag
+  `lecture-07`. New assets `pyramid.obj` and `orange.png`.
+
+## lecture-07
+
+- New: deferred rendering (`Engine/Deferred/`): `GBuffer` (color, position,
+  normal + shininess, depth) and `DeferredRendering` with `BeginGeometryPass()`,
+  `DrawDirectionalLight(camera)`, `DrawPointLight(light, camera)`,
+  `ShowGBufferTexture(texture, camera)` (debug view) and `Resize(width, height)`.
+- New: `GBufferMaterial` (`Engine/Materials/Deferred/`) – color texture, normal map and
+  shininess for the geometry pass.
+- New: `PointLight` (`Engine/Lighting/`) with position, colors and radius.
+- New: `Primitives.CreateFullscreenQuad()` and `Primitives.CreateSphere()`,
+  `ShaderProgram.SetVector2`.
+- The renderer sets `uModel`, `uView` and `uProjection` only if the shader uses them.
+  Existing materials are not affected.
+- Example: replaced by the deferred scene (wall, 200 objects, 200 point lights, keys 1–4);
+  the forward example of lecture 6 is still available in the tag `lecture-06`.
+  New asset `thin_wall.obj`.
+
+## lecture-06
+
+- New: `CubeTexture` (cube map from six images, +X, -X, +Y, -Y, +Z, -Z) and
+  `ShaderProgram.SetCubeTexture`.
+- New: `CubeReflectionMaterial` (normal map + cube map reflection) and
+  `NormalMappingCubeSpecularMaterial` (normal mapping, cube map as specular part).
+- New: `Frustum` with the sphere-in-frustum test, `renderer.GetFrustum(camera)` and
+  `MeshData.BoundingRadius` / `Mesh.BoundingRadius` for frustum culling.
+- New: `FlyCamera` – a camera steered with the keyboard.
+- Example: 200 rotating objects with frustum culling, fly camera and three materials
+  (keys 1/2/3); the hall scene of lecture 5 is still available in the tag `lecture-05`.
+
+## lecture-05
+
+- New: `NormalMappingMaterial` (color texture + normal map in tangent space, lit by the
+  directional light like `AmbientDiffuseSpecularMaterial`).
+- `Vertex` has two new fields, `Tangent` and `Bitangent` (attribute locations 3 and 4).
+  `MeshData` calculates them automatically from positions and UVs and averages them at
+  shared vertices. The existing `Vertex(position, normal, texCoord)` constructor still works.
+- Example: a hall (`hall.obj`, `hall_color.png`, `hall_normal.png`) and a rotating cube
+  (`blur_colors.png`, `pattern_normal.png`) with normal mapping; the camera circles around.
+- The renderer resets the active texture unit to 0 after each draw call
+  (materials may now use several textures).
+
+## lecture-04
+
+- New: `DirectionalLight` (`Engine/Lighting/`) with direction, ambient, diffuse and
+  specular color; set it with `renderer.DirectionalLight = new DirectionalLight { … }`.
+- New: `AmbientDiffuseSpecularMaterial` – texture lit by the directional light
+  (ambient + diffuse + specular with the halfway vector, Blinn-Phong) and a `Shininess`.
+- Example: the duck is drawn with `AmbientDiffuseSpecularMaterial` and the new
+  `Assets/duck_texture.png`; the light is set in `Initialize`.
+- New (pull request #1, thanks to Linus Parbel): `LitTextureMaterial` – texture with Phong
+  lighting (reflection vector), plus `monkey.obj`, `monkey-smooth.obj` and `monkey.png`.
+  It uses the directional light (`uLightDirection`) instead of the former `uLightPosition`.
+- **Breaking:** `PhongMaterial` was removed, use `AmbientDiffuseSpecularMaterial`
+  (it needs a texture).
+- **Breaking:** `OpenGlRenderer.LightPosition` and the `uLightPosition` uniform were
+  removed, use `OpenGlRenderer.DirectionalLight`.
+
 ## lecture-03
 
 First tagged state of the engine.

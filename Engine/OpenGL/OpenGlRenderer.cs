@@ -1,5 +1,7 @@
+using Engine.Lighting;
 using Engine.Materials;
 using Engine.Geometry;
+using Engine.Scenes;
 using OpenTK.Graphics.OpenGL4;
 using OpenTK.Mathematics;
 
@@ -13,6 +15,15 @@ public sealed class OpenGlRenderer : IDisposable
     private float _aspectRatio = 1.0f;
 
     public Vector3 LightPosition { get; set; } = new(3.0f, 4.0f, 5.0f);
+
+    private DirectionalLight _directionalLight = new();
+
+    // The light of the scene; it is passed to every shader that uses the uLight... uniforms.
+    public DirectionalLight DirectionalLight
+    {
+        get => _directionalLight;
+        set => _directionalLight = value ?? throw new ArgumentNullException(nameof(value));
+    }
 
     public OpenGlRenderer()
     {
@@ -30,6 +41,14 @@ public sealed class OpenGlRenderer : IDisposable
         _aspectRatio = (float)width / height;
     }
 
+    // The view frustum of the camera with the current aspect ratio, for visibility tests.
+    // It has to be recalculated whenever the camera moves or rotates.
+    public Frustum GetFrustum(Camera camera)
+    {
+        ArgumentNullException.ThrowIfNull(camera);
+        return new Frustum(camera.ViewMatrix * camera.GetProjectionMatrix(_aspectRatio));
+    }
+
     public void Clear() => GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
 
     public bool IsVisible(Mesh mesh, Matrix4 modelMatrix, Camera camera) =>
@@ -45,15 +64,57 @@ public sealed class OpenGlRenderer : IDisposable
         ShaderProgram shader = GetShader(material.ShaderSource);
         shader.Use();
         material.ApplyUniforms(shader);
-        shader.SetMatrix4("uModel", modelMatrix);
-        shader.SetMatrix4("uView", camera.ViewMatrix);
-        shader.SetMatrix4("uProjection", camera.GetProjectionMatrix(_aspectRatio));
+        // shaders that draw directly in screen coordinates (e.g. a fullscreen quad) do not use the matrices
+        if (shader.HasUniform("uModel")) shader.SetMatrix4("uModel", modelMatrix);
+        if (shader.HasUniform("uView")) shader.SetMatrix4("uView", camera.ViewMatrix);
+        if (shader.HasUniform("uProjection")) shader.SetMatrix4("uProjection", camera.GetProjectionMatrix(_aspectRatio));
         if (shader.HasUniform("uCameraPosition")) shader.SetVector3("uCameraPosition", camera.Position);
         if (shader.HasUniform("uLightPosition")) shader.SetVector3("uLightPosition", LightPosition);
+        SetLightUniforms(shader);
+
+        // Transparent materials: blending on and no depth writes, so that objects behind them
+        // (drawn later) are not hidden by the z-buffer. Opaque materials leave the blend state as it is.
+        if (material.IsTransparent)
+        {
+            GL.Enable(EnableCap.Blend);
+            if (material.BlendMode == BlendMode.Additive)
+                GL.BlendFunc(BlendingFactor.One, BlendingFactor.One);
+            else
+                GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+            GL.DepthMask(false);
+        }
 
         GL.BindVertexArray(mesh.VertexArray);
         GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount, DrawElementsType.UnsignedInt, 0);
         GL.BindVertexArray(0);
+
+        // never forget to disable blending when transparent rendering is done
+        if (material.IsTransparent)
+        {
+            GL.DepthMask(true);
+            GL.Disable(EnableCap.Blend);
+        }
+
+        // Materials with several textures switch the active texture unit; reset it for the next draw call.
+        GL.ActiveTexture(TextureUnit.Texture0);
+    }
+
+    // Draws a node of the scene graph with its mesh, material and world matrix.
+    public void Draw(SceneNode node, Camera camera)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        if (node.Mesh is null || node.Material is null)
+            throw new ArgumentException("The node has no mesh or no material.", nameof(node));
+        Draw(node.Mesh, node.Material, node.WorldMatrix, camera);
+    }
+
+    // Only shaders that use lighting declare these uniforms; all others are left untouched.
+    private void SetLightUniforms(ShaderProgram shader)
+    {
+        if (shader.HasUniform("uLightDirection")) shader.SetVector3("uLightDirection", DirectionalLight.Direction);
+        if (shader.HasUniform("uLightAmbientColor")) shader.SetVector3("uLightAmbientColor", DirectionalLight.AmbientColor);
+        if (shader.HasUniform("uLightDiffuseColor")) shader.SetVector3("uLightDiffuseColor", DirectionalLight.DiffuseColor);
+        if (shader.HasUniform("uLightSpecularColor")) shader.SetVector3("uLightSpecularColor", DirectionalLight.SpecularColor);
     }
 
     private ShaderProgram GetShader(ShaderSource source)
